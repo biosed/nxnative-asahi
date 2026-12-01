@@ -22,10 +22,24 @@
 #define mtl_tex_cpu_written null_mtl_tex_cpu_written
 #define mtl_tex_init null_mtl_tex_init
 #define mtl_tex_release null_mtl_tex_release
+#define mtl_reg_tex null_mtl_reg_tex
+#define mtl_reg_samp null_mtl_reg_samp
 #include "../../null/nvn_null.c"
 #undef mtl_tex_cpu_written
 #undef mtl_tex_init
 #undef mtl_tex_release
+#undef mtl_reg_tex
+#undef mtl_reg_samp
+
+static int g_cleared_tex_calls, g_cleared_samp_calls;
+void mtl_reg_tex(int id, const tex_t *t, const view_t *v) {
+    (void)id; (void)v;
+    if (!t) g_cleared_tex_calls++;
+}
+void mtl_reg_samp(int id, const samp_par *p) {
+    (void)id;
+    if (!p) g_cleared_samp_calls++;
+}
 
 static _Atomic uint64_t g_cpu_written_calls;
 static _Atomic uint64_t g_cpu_written_last_serial;
@@ -194,6 +208,37 @@ int main(void) {
     h_nvnMemoryPoolFinalize(pool2);
     munmap(mem2, pool_sz);
     free(pool2);
+
+    // Disjoint descriptor pool ranges across >16 live pools and reuse on Finalize (8f33ecac):
+    {
+        NVNtexturePool tps[20];
+        NVNsamplerPool sps[20];
+        int tbases[20], sbases[20];
+        for (int i = 0; i < 20; i++) {
+            check(h_nvnTexturePoolInitialize(&tps[i], NULL, 0, 128), "texture pool >16 initializes");
+            check(h_nvnSamplerPoolInitialize(&sps[i], NULL, 0, 64), "sampler pool >16 initializes");
+            tbases[i] = nvn_dpool_base(&tps[i], 1);
+            sbases[i] = nvn_dpool_base(&sps[i], 0);
+            for (int j = 0; j < i; j++) {
+                check(tbases[i] != tbases[j], "live texture pools have disjoint bases");
+                check(sbases[i] != sbases[j], "live sampler pools have disjoint bases");
+            }
+        }
+        g_cleared_tex_calls = g_cleared_samp_calls = 0;
+        int freed_t = tbases[5], freed_s = sbases[5];
+        h_nvnTexturePoolFinalize(&tps[5]);
+        h_nvnSamplerPoolFinalize(&sps[5]);
+        check(g_cleared_tex_calls == 128 && g_cleared_samp_calls == 64,
+              "finalizing descriptor pools clears their host slots");
+        check(h_nvnTexturePoolInitialize(&tps[5], NULL, 0, 128), "reused texture pool initializes");
+        check(h_nvnSamplerPoolInitialize(&sps[5], NULL, 0, 64), "reused sampler pool initializes");
+        check(nvn_dpool_base(&tps[5], 1) == freed_t && nvn_dpool_base(&sps[5], 0) == freed_s,
+              "reused descriptor pools reclaim freed disjoint ranges");
+        for (int i = 0; i < 20; i++) {
+            h_nvnTexturePoolFinalize(&tps[i]);
+            h_nvnSamplerPoolFinalize(&sps[i]);
+        }
+    }
 
     printf("t_nvn_ft: %s (%d failures)\n", bad ? "FAILED" : "passed", bad);
     return bad != 0;

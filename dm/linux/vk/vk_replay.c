@@ -821,6 +821,7 @@ static void reg_dirty(int id, int limit, int **list, int *n, int *cap, uint8_t *
 void mtl_reg_tex(int id, const tex_t *t, const view_t *v) {
     if (id < 0) return;
     pthread_mutex_lock(&g_rmu);
+    if (!t && (id >= g_ntreg || !g_treg[id].ok)) { pthread_mutex_unlock(&g_rmu); return; }
     if (id >= g_ntreg) { int n = id + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
     treg_t *r = &g_treg[id]; r->ok = t != NULL; r->registered_at = atomic_load(&g_subs); if (t) r->t = *t; r->has_v = v != NULL; if (v) r->v = *v;
     if (t && (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR)) {
@@ -836,8 +837,10 @@ void mtl_reg_tex(int id, const tex_t *t, const view_t *v) {
 void mtl_reg_samp(int id, const samp_par *p) {
     if (id < 0) return;
     pthread_mutex_lock(&g_rmu);
+    if (!p && (id >= g_nsreg || !g_sreg_ok[id])) { pthread_mutex_unlock(&g_rmu); return; }
     if (id >= g_nsreg) { int n = id + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); g_nsreg = n; }
-    g_sreg[id] = *p; g_sreg_ok[id] = 1;
+    g_sreg_ok[id] = p != NULL;
+    if (p) g_sreg[id] = *p;
     reg_dirty(id, VKR_BINDLESS_SAMPLERS, &g_sdirty, &g_nsdirty, &g_csdirty, g_sdflag, "sampler");
     pthread_mutex_unlock(&g_rmu);
 }

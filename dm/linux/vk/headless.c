@@ -29,6 +29,7 @@ uint64_t mtl_snap_acquire_wait(void) { return 0; }
 void mtl_set_frame(uint64_t f) { atomic_store(&g_frame_no, f); }
 uint64_t vkh_frame(void) { return atomic_load(&g_frame_no); }   // the frame the game is recording (vk_replay.c's GPU timing)
 void mtl_set_tex_pool_n(int n) { (void)n; }
+void mtl_set_samp_pool_n(int n) { (void)n; }
 void mtl_xv_window_tex(uint64_t serial) { (void)serial; }
 // mtl_tex_cpu_written: vk_replay.c (textures re-uploaded after a CPU write)
 void mtl_prog_release(prog_t *p) { (void)p; }
