@@ -13,6 +13,8 @@
 #include "dm.h"
 #include "dm_uc.h"
 #include <errno.h>
+#include <ctype.h>
+#include <limits.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -765,18 +767,39 @@ static int svc_thread_impl(int num, uint64_t *regs);
 // Mac frame p95 34.5 → 41 ms with 7 drops per 300 frames; on the iPhone the threads also looked idle to the performance controller, which kept them on efficiency cores at 1.5 GHz.
 // Waits under 2 ms are handoffs between threads that do work; waits beyond it are limiters and idle polls. Returns the sleep for a yield whose run started `run_ns` ago (0 = plain yield).
 // DM_YIELD_BACKOFF=0 turns it off; DM_YIELD_BACKOFF=<cap µs>[:<start µs>] sets the cap and the run length after which it starts (default 250:2000)
+// Parse nonnegative microseconds without overflowing the nanosecond fields.
+// Surrounding whitespace is allowed; the caller checks the separator and end.
+static int backoff_us(const char *text, const char **end, int64_t *ns) {
+    const char *p = text;
+    while (isspace((unsigned char)*p)) p++;
+    if (*p == '-') return 0;
+    char *tail; int saved_errno = errno; errno = 0;
+    long long us = strtoll(p, &tail, 10); int err = errno; errno = saved_errno;
+    if (tail == p || err || us < 0 || us > INT64_MAX / 1000) return 0;
+    while (isspace((unsigned char)*tail)) tail++;
+    *end = tail; *ns = (int64_t)us * 1000; return 1;
+}
 static int64_t g_bo_cap = -1;
 static uint64_t yield_backoff_ns(uint64_t run_ns) {
     static int64_t start = 2000000;
-    if (g_bo_cap < 0) { const char *e = getenv("DM_YIELD_BACKOFF"); g_bo_cap = 250000;
-        if (e && *e) { g_bo_cap = atoll(e) * 1000; const char *c = strchr(e, ':'); if (c) start = atoll(c + 1) * 1000; }
-        if (!g_bo_cap) LOG("DM_YIELD_BACKOFF=0: no back-off on repeated yields (plain sched_yield spin)"); else if (e && *e) LOG("DM_YIELD_BACKOFF: back off after %lld µs of repeated yields, sleeping at most %lld µs at a time", (long long)(start / 1000), (long long)(g_bo_cap / 1000)); }
+    if (g_bo_cap < 0) {
+        const char *e = getenv("DM_YIELD_BACKOFF"); g_bo_cap = 250000; start = 2000000; int bo_custom = 0;
+        if (e && *e) {
+            int64_t cap, st = 2000000; const char *end;
+            int valid = backoff_us(e, &end, &cap);
+            if (valid && *end == ':') valid = backoff_us(end + 1, &end, &st);
+            if (valid && !*end) { g_bo_cap = cap; start = st; bo_custom = 1; }
+            else LOG("DM_YIELD_BACKOFF: invalid value; using default 250:2000 microseconds");
+        }
+        if (!g_bo_cap) LOG("DM_YIELD_BACKOFF=0: no back-off on repeated yields (plain sched_yield spin)");
+        else if (bo_custom) LOG("DM_YIELD_BACKOFF: back off after %lld µs of repeated yields, sleeping at most %lld µs at a time", (long long)(start / 1000), (long long)(g_bo_cap / 1000));
+    }
     if (!g_bo_cap || run_ns < (uint64_t)start) return 0;
     uint64_t s = run_ns / 8; if (s < 10000) s = 10000;
     return s < (uint64_t)g_bo_cap ? s : (uint64_t)g_bo_cap;
 }
 static void backoff_sleep(thr_t *me, uint64_t bo) {
-    me->nbackoff++; me->sleeping = 1; struct timespec ts = {0, (long)bo}; nanosleep(&ts, 0); me->sleeping = 0;
+    me->nbackoff++; me->sleeping = 1; struct timespec ts = {(time_t)(bo / 1000000000ull), (long)(bo % 1000000000ull)}; nanosleep(&ts, 0); me->sleeping = 0;
 }
 // sched_yield, or a short sleep once the wait has lasted run_ns past the back-off's start
 static void yield_for(thr_t *me, uint64_t run_ns) {
